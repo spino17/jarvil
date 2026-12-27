@@ -40,6 +40,7 @@ use serde::Serialize;
 
 pub struct JarvilParser<'ctx> {
     token_vec: Vec<Token>,
+    trailing_lines: Vec<SkippedTokenNode>,
     lookahead: usize,
     indent_level: i64,
     code_handler: &'ctx JarvilCodeHandler<'ctx>,
@@ -55,6 +56,7 @@ impl<'ctx> JarvilParser<'ctx> {
     ) -> Self {
         JarvilParser {
             token_vec: Vec::new(),
+            trailing_lines: Vec::new(),
             lookahead: 0,
             indent_level: -1,
             code_handler,
@@ -389,6 +391,7 @@ impl<'ctx> JarvilParser<'ctx> {
             skipped_tokens = self.skip_to_newline();
         }
 
+        let first_line = self.lookahead;
         let mut expected_indent_spaces = context::indent_spaces() as i64 * self.indent_level;
 
         loop {
@@ -399,6 +402,24 @@ impl<'ctx> JarvilParser<'ctx> {
                     extra_newlines.push(SkippedTokenNode::new(token.clone()));
                 }
                 CoreToken::ENDMARKER => {
+                    // The last statement owns its terminator. Any comment-only
+                    // lines after it belong to the file, even when nested
+                    // blocks are still unwinding.
+                    if self.trailing_lines.is_empty()
+                        && self.lookahead > 0
+                        && self.token_vec[self.lookahead - 1].is_eq("\n")
+                    {
+                        let tail = &self.token_vec[first_line..];
+                        let mut trivia = tail.iter().filter_map(Token::trivia).flatten();
+                        if trivia.any(|t| !matches!(t.core_token(), CoreToken::BLANK)) {
+                            self.trailing_lines = std::mem::take(&mut extra_newlines);
+                            self.trailing_lines
+                                .push(SkippedTokenNode::new(token.clone()));
+                        }
+                    }
+                    if self.indent_level == 0 {
+                        extra_newlines.append(&mut self.trailing_lines);
+                    }
                     return IndentResult {
                         kind: IndentResultKind::BlockOver,
                         skipped_tokens,

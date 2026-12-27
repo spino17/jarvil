@@ -38,13 +38,14 @@ use jarvil_parser::{
             CoreIdentifierInUseNode, CoreRVariableDeclarationNode, CoreStatementIndentWrapperNode,
             CoreStatementNode, CoreTokenNode, CoreTypeDeclarationNode,
             EnumVariantExprOrClassMethodCallNode, IdentifierInDeclNode, IdentifierInUseNode,
-            MatchCaseStatementNode, OkIdentifierInDeclNode, OkIdentifierInUseNode, StatementNode,
-            TokenNode, TypeDeclarationNode, VariableDeclarationNode,
+            MatchCaseStatementNode, OkIdentifierInDeclNode, OkIdentifierInUseNode,
+            SkippedTokensNode, StatementNode, TokenNode, TypeDeclarationNode,
+            VariableDeclarationNode,
         },
         walk::Visitor,
     },
     code::JarvilCodeHandler,
-    constants::common::{FUNC_SUFFIX, TY_SUFFIX, VAR_SUFFIX},
+    constants::common::{ENDMARKER, FUNC_SUFFIX, TY_SUFFIX, VAR_SUFFIX},
     context,
     lexer::token::{CoreToken, Token},
     scope::symbol::types::core::UserDefinedTypeData,
@@ -195,6 +196,42 @@ impl<'ctx> PythonCodeGenerator<'ctx> {
             }
             _ => {
                 self.add_str_to_python_code(&token_value);
+            }
+        }
+    }
+
+    fn print_extra_newlines(&mut self, lines: &SkippedTokensNode) {
+        let lines = &lines.core_ref().skipped_tokens;
+        // Only the file's trailing comment lines include the end marker.
+        if lines
+            .last()
+            .is_none_or(|line| !line.core_ref().skipped_token.is_eq(ENDMARKER))
+        {
+            self.add_str_to_python_code("\n");
+            return;
+        }
+
+        for line in lines {
+            let token = &line.core_ref().skipped_token;
+            for trivia in token.trivia().into_iter().flatten() {
+                // Python treats a bare CR as a line break and rejects NUL,
+                // even in comments. Neither should escape the comment here.
+                let text = trivia
+                    .token_value_str(self.code_handler)
+                    .replace('\r', "\\r")
+                    .replace('\0', "\\0");
+                if let Some(body) = text.strip_prefix("//") {
+                    self.add_str_to_python_code("#");
+                    self.add_str_to_python_code(body);
+                } else if matches!(trivia.core_token(), CoreToken::BLOCK_COMMENT) {
+                    self.add_str_to_python_code("# ");
+                    self.add_str_to_python_code(&text.replace('\n', "\n# "));
+                } else {
+                    self.add_str_to_python_code(&text);
+                }
+            }
+            if token.is_eq("\n") {
+                self.add_str_to_python_code("\n");
             }
         }
     }
@@ -638,8 +675,8 @@ impl<'ctx> Visitor for PythonCodeGenerator<'ctx> {
                     CoreStatementIndentWrapperNode::CorrectlyIndented(ok_stmt) => {
                         self.walk_stmt(ok_stmt);
                     }
-                    CoreStatementIndentWrapperNode::ExtraNewlines(_) => {
-                        self.add_str_to_python_code("\n")
+                    CoreStatementIndentWrapperNode::ExtraNewlines(lines) => {
+                        self.print_extra_newlines(lines)
                     }
                     CoreStatementIndentWrapperNode::IncorrectlyIndented(_)
                     | CoreStatementIndentWrapperNode::LeadingSkippedTokens(_)
